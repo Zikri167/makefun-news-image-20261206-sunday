@@ -1,76 +1,86 @@
 #!/usr/bin/env python3
-"""Render the Sunday 6 December 2026 front page (1024x1024 PNG).
+"""Render the Sunday 6 December 2026 world-news front page (1024x1024).
 
-Written from scratch for the midday edition. Everything is drawn with
-Pillow primitives at 2x supersampling, then downscaled once. All random
-detail uses fixed seeds and the PNG encoder writes no timestamps, so
-two renders are byte-identical.
+Dense newspaper front page built only from the facts in the v3 spec /
+midday research notes. Deterministic: fixed seed, sorted font search,
+no timestamps in the PNG. Run: python3 gen_image.py -> entry.png
 """
+import glob
 import math
 import os
 import random
 
 from PIL import Image, ImageDraw, ImageFont
 
-S = 2                      # supersampling factor
-W = H = 1024               # logical canvas
-CREAM = (247, 241, 227)
-CARD = (255, 253, 246)
-INK = (26, 24, 21)
-MUTED = (96, 88, 74)
+W = H = 1024
+MARGIN = 18
+CW = W - 2 * MARGIN  # 988
+
+CREAM = (247, 240, 221)
+PAPER = (252, 248, 236)
+INK = (26, 23, 16)
 RED = (176, 42, 30)
-NAVY = (29, 53, 87)
-GOLD = (176, 128, 20)
-LINE = (201, 188, 158)
+NAVY = (29, 58, 95)
+TEAL = (18, 110, 105)
+GOLD = (184, 134, 32)
+GREY = (90, 84, 72)
+RULE = (60, 54, 44)
+OCEAN = (214, 230, 238)
+LAND = (188, 214, 196)
+LAND_EDGE = (110, 140, 120)
 
-FD = "/usr/share/fonts/truetype/dejavu/"
-FN = "/usr/share/fonts/truetype/noto/"
-SERIF_B = FD + "DejaVuSerif-Bold.ttf"
-SERIF = FD + "DejaVuSerif.ttf"
-SANS = FD + "DejaVuSans.ttf"
-SANS_B = FD + "DejaVuSans-Bold.ttf"
-COND_B = FN + "NotoSans-CondensedBold.ttf"
-COND = FN + "NotoSans-Condensed.ttf"
-BLACK = FN + "NotoSans-Black.ttf"
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "entry.png")
 
-_cache = {}
+
+def find_font(*names):
+    """Return first existing font whose basename matches a name, sorted."""
+    cands = sorted(glob.glob("/usr/share/fonts/**/*.ttf", recursive=True))
+    by_base = {}
+    for p in cands:
+        by_base.setdefault(os.path.basename(p), p)
+    for n in names:
+        if n in by_base:
+            return by_base[n]
+    return None
+
+
+SERIF_B = find_font("DejaVuSerif-Bold.ttf", "NotoSerif-Bold.ttf",
+                    "LiberationSerif-Bold.ttf")
+SERIF = find_font("DejaVuSerif.ttf", "NotoSerif-Regular.ttf",
+                  "LiberationSerif-Regular.ttf")
+SANS_B = find_font("DejaVuSans-Bold.ttf", "NotoSans-Bold.ttf",
+                   "LiberationSans-Bold.ttf")
+SANS = find_font("DejaVuSans.ttf", "NotoSans-Regular.ttf",
+                 "LiberationSans-Regular.ttf")
+COND_B = find_font("DejaVuSansCondensed-Bold.ttf", "NotoSans-CondensedBold.ttf",
+                   "NotoSansCondensed-Bold.ttf", "LiberationSansNarrow-Bold.ttf")
+COND = find_font("DejaVuSansCondensed.ttf", "NotoSans-Condensed.ttf",
+                 "NotoSansCondensed-Regular.ttf", "LiberationSansNarrow-Regular.ttf")
+COND_B = COND_B or SANS_B
+COND = COND or SANS
+SERIF = SERIF or SERIF_B
+SANS = SANS or SANS_B
 
 
 def F(path, size):
-    key = (path, int(round(size * S)))
-    if key not in _cache:
-        _cache[key] = ImageFont.truetype(path, key[1])
-    return _cache[key]
+    if path:
+        return ImageFont.truetype(path, size)
+    return ImageFont.load_default()
 
 
 def tw(d, text, font):
-    return d.textlength(text, font=font) / S
+    b = d.textbbox((0, 0), text, font=font)
+    return b[2] - b[0]
 
 
-def fit(d, text, path, size, max_w):
-    """Largest font at or below `size` whose text fits max_w."""
-    while size > 6 and tw(d, text, F(path, size)) > max_w:
-        size -= 0.5
-    return F(path, size), size
-
-
-def text(d, x, y, s, font, fill=INK, anchor="la", tracking=0):
-    if tracking:
-        cx = x
-        for ch in s:
-            d.text((cx * S, y * S), ch, font=font, fill=fill, anchor="la")
-            cx += tw(d, ch, font) + tracking
-        return cx - x - tracking
-    d.text((x * S, y * S), s, font=font, fill=fill, anchor=anchor)
-    return tw(d, s, font)
-
-
-def wrap(d, s, font, max_w):
-    words, lines, cur = s.split(), [], ""
+def wrap(d, text, font, maxw):
+    words = text.split()
+    lines, cur = [], ""
     for w in words:
-        t = (cur + " " + w).strip()
-        if tw(d, t, font) <= max_w or not cur:
-            cur = t
+        trial = (cur + " " + w).strip()
+        if tw(d, trial, font) <= maxw or not cur:
+            cur = trial
         else:
             lines.append(cur)
             cur = w
@@ -79,738 +89,523 @@ def wrap(d, s, font, max_w):
     return lines
 
 
-def rect(d, box, fill=None, outline=None, width=1):
-    d.rectangle([v * S for v in box], fill=fill, outline=outline,
-                width=max(1, int(width * S)))
+def draw_wrap(d, x, y, text, font, fill, maxw, leading, max_lines=None):
+    lines = wrap(d, text, font, maxw)
+    if max_lines and len(lines) > max_lines:
+        raise ValueError(f"text overflow ({len(lines)}>{max_lines}): {text!r}")
+    for ln in lines:
+        d.text((x, y), ln, font=font, fill=fill)
+        y += leading
+    return y
 
 
-def line(d, pts, fill=INK, width=1):
-    d.line([(x * S, y * S) for x, y in pts], fill=fill,
-           width=max(1, int(width * S)))
+def draw_lines(d, x, y, lines, font, fill, maxw, leading):
+    for ln in lines:
+        if tw(d, ln, font) > maxw:
+            raise ValueError(f"line too wide: {ln!r}")
+        d.text((x, y), ln, font=font, fill=fill)
+        y += leading
+    return y
 
 
-def ell(d, box, fill=None, outline=None, width=1):
-    d.ellipse([v * S for v in box], fill=fill, outline=outline,
-              width=max(1, int(width * S)))
-
-
-def poly(d, pts, fill=None, outline=None, width=1):
-    d.polygon([(x * S, y * S) for x, y in pts], fill=fill,
-              outline=outline, width=max(1, int(width * S)))
-
-
-def vgrad(img, box, top, bottom):
-    """Vertical gradient painted into box (logical coords)."""
-    x0, y0, x1, y1 = [int(v * S) for v in box]
-    strip = Image.new("RGB", (1, max(1, y1 - y0)))
-    for i in range(strip.height):
-        t = i / max(1, strip.height - 1)
-        strip.putpixel((0, i), tuple(
-            int(top[c] + (bottom[c] - top[c]) * t) for c in range(3)))
-    img.paste(strip.resize((x1 - x0, y1 - y0)), (x0, y0))
-
-
-def caption(d, x, y, s, size=12.5):
-    """Dark caption chip with white text at bottom-left of a scene."""
-    f = F(SANS_B, size)
-    w = tw(d, s, f) + 14
-    rect(d, (x, y, x + w, y + size + 8), fill=(12, 12, 16))
-    text(d, x + 7, y + 4, s, f, fill=(255, 255, 255))
+def center_text(d, cx, y, text, font, fill):
+    w = tw(d, text, font)
+    d.text((cx - w / 2, y), text, font=font, fill=fill)
     return w
 
 
+def fit_size(d, text, path, start, maxw):
+    size = start
+    while size > 8 and tw(d, text, F(path, size)) > maxw:
+        size -= 1
+    return F(path, size), size
+
+
 # ---------------------------------------------------------------- scenes
-def scene_gaza(img, d, box):
-    x0, y0, x1, y1 = box
-    bh_total = y1 - y0
-    vgrad(img, box, (10, 16, 38), (52, 30, 30))
+def scene_gaza(d, x, y, w, h):
+    """Night skyline strip with a strike flash."""
     rng = random.Random(61206)
-    for _ in range(70):  # stars
-        sx, sy = rng.uniform(x0, x1), rng.uniform(y0, y0 + 22)
-        ell(d, (sx, sy, sx + 1.4, sy + 1.4), fill=(200, 210, 235))
-    base = y1
-    # building silhouettes, back row then front row (heights scale to box)
-    for tone, hmin, hmax, seed in (
-            ((22, 26, 44), bh_total * 0.24, bh_total * 0.52, 7),
-            ((8, 10, 20), bh_total * 0.34, bh_total * 0.74, 11)):
-        r = random.Random(seed)
-        x = x0
-        while x < x1 - 8:
-            bw = r.uniform(16, 34)
-            bh = r.uniform(hmin, hmax)
-            rect(d, (x, base - bh, min(x + bw, x1), base), fill=tone)
-            for wy in range(int(base - bh) + 4, int(base) - 4, 6):
-                for wx in range(int(x) + 3, int(min(x + bw, x1)) - 3, 6):
-                    if r.random() < 0.34:
-                        rect(d, (wx, wy, wx + 2.2, wy + 3),
-                             fill=(255, 196, 92))
-            x += bw + r.uniform(1, 4)
-    # Al-Quds tower with the strike flash; plume kept inside the box
-    tx, twd = x0 + (x1 - x0) * 0.60, 26
-    th = bh_total * 0.80
-    rect(d, (tx, base - th, tx + twd, base), fill=(5, 6, 14))
-    fx, fy = tx + twd / 2, base - th + 9
-    for r, c in ((15, (255, 122, 26)), (10.5, (255, 178, 44)),
-                 (6.5, (255, 224, 130)), (3.2, (255, 250, 230))):
-        ell(d, (fx - r, fy - r, fx + r, fy + r), fill=c)
-    for a in range(0, 360, 30):  # sparks
-        rad = math.radians(a + 9)
-        line(d, [(fx + 13 * math.cos(rad), fy + 13 * math.sin(rad)),
-                 (fx + 21 * math.cos(rad), fy + 21 * math.sin(rad))],
-             fill=(255, 190, 80), width=1.4)
-    for i in range(8):  # smoke plume drifting up-left, clamped to the box
-        cx = fx - 8 - i * 8.5
-        cy = max(y0 + 9, fy - 7 - i * 4.0)
-        r = 6 + i * 1.5
-        ell(d, (cx - r, cy - r * 0.6, cx + r, cy + r * 0.6),
-            fill=(72, 68, 80))
-    rect(d, (x0, base - 2, x1, base), fill=(4, 4, 8))
-    caption(d, x0 + 6, y1 - 24,
-            "GAZA CITY · ~05:00 LOCAL · AL-QUDS TOWER · 3 DEAD REPORTED")
-
-
-def scene_tanker(img, d, box):
-    x0, y0, x1, y1 = box
-    sea_y = y0 + (y1 - y0) * 0.64
-    vgrad(img, (x0, y0, x1, sea_y), (88, 52, 92), (232, 126, 58))
-    vgrad(img, (x0, sea_y, x1, y1), (66, 62, 96), (24, 28, 54))
-    ell(d, (x1 - 58, sea_y - 15, x1 - 40, sea_y + 3), fill=(255, 196, 96))
-    rng = random.Random(415)
-    for _ in range(26):  # sun-glitter on the water
-        gx = rng.uniform(x0 + 6, x1 - 20)
-        gy = rng.uniform(sea_y + 3, y1 - 3)
-        line(d, [(gx, gy), (gx + rng.uniform(6, 18), gy)],
-             fill=(240, 170, 110), width=1.2)
-    # distant second tanker
-    dx, dy = x0 + 14, sea_y - 7
-    rect(d, (dx, dy, dx + 62, dy + 5), fill=(40, 34, 58))
-    rect(d, (dx + 48, dy - 6, dx + 58, dy), fill=(40, 34, 58))
-    # main tanker, hull + superstructure
-    hx, hy, hw = x0 + (x1 - x0) * 0.20, sea_y - 11, (x1 - x0) * 0.72
-    poly(d, [(hx, hy), (hx + hw, hy), (hx + hw - 10, hy + 12),
-             (hx + 8, hy + 12)], fill=(18, 16, 30))
-    rect(d, (hx + hw - 34, hy - 14, hx + hw - 16, hy), fill=(18, 16, 30))
-    rect(d, (hx + 6, hy - 6, hx + 20, hy), fill=(18, 16, 30))
-    line(d, [(hx + 8, hy - 6), (hx + 8, hy - 15)], fill=(18, 16, 30),
-         width=2)
-    # fire amidships, scaled to the sky band so nothing escapes the box
-    fx = hx + hw * 0.42
-    sky = hy - y0
-    for fw, fh, c in ((30, sky * 0.72, (232, 84, 20)),
-                      (22, sky * 0.88, (246, 130, 30)),
-                      (14, sky * 0.74, (252, 182, 48)),
-                      (7, sky * 0.5, (255, 226, 140))):
-        poly(d, [(fx - fw / 2, hy), (fx - fw * 0.18, hy - fh * 0.6),
-                 (fx, hy - fh), (fx + fw * 0.2, hy - fh * 0.55),
-                 (fx + fw / 2, hy)], fill=c)
-    for i in range(6):  # smoke column, clamped inside the box
-        cx = fx + 5 + i * 5
-        cy = max(y0 + 7, hy - sky * 0.8 - i * 3.4)
-        r = 5 + i * 1.3
-        ell(d, (cx - r, cy - r * 0.6, cx + r, cy + r * 0.6),
-            fill=(52, 48, 64))
-    for i in range(4):  # fire reflection
-        ry = sea_y + 4 + i * 3.2
-        line(d, [(fx - 12 + i * 2, ry), (fx + 12 - i * 2, ry)],
-             fill=(250, 150, 60), width=1.6)
-    fx2 = hx + hw * 0.64  # second, smaller fire aft
-    for fw, fh, c in ((16, sky * 0.5, (232, 84, 20)),
-                      (9, sky * 0.42, (252, 182, 48))):
-        poly(d, [(fx2 - fw / 2, hy), (fx2, hy - fh), (fx2 + fw / 2, hy)],
-             fill=c)
-    caption(d, x0 + 6, y1 - 24, "EAST OF HORMUZ · SATURDAY NIGHT")
-
-
-def scene_drum(img, d, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (250, 226, 168), (238, 196, 120))
-    cx, top = (x0 + x1) / 2, y0 + 17
-    # drum body
-    poly(d, [(cx - 26, top), (cx + 26, top), (cx + 22, y1 - 15),
-             (cx - 22, y1 - 15)], fill=(38, 92, 60))
-    ell(d, (cx - 26, top - 5, cx + 26, top + 5), fill=(24, 64, 42))
-    rect(d, (cx - 8, top - 2.4, cx + 8, top + 1.2), fill=(10, 30, 20))
-    for i, c in enumerate(((255, 255, 255), (214, 48, 40), (246, 196, 60),
-                           (52, 102, 196), (255, 255, 255))):
-        mx = cx - 16 + i * 8
-        ell(d, (mx - 3.4, y1 - 25, mx + 3.4, y1 - 18), fill=c,
-            outline=(90, 70, 40), width=0.8)
-    # marble dropping in
-    ell(d, (cx - 4, y0 + 3, cx + 4, y0 + 11), fill=(214, 48, 40),
-        outline=(90, 30, 30), width=0.8)
-    line(d, [(cx, y0 + 11), (cx, top - 3)], fill=(120, 90, 50), width=1.2)
-    lab = "Marbles into drums"
-    lf = F(SANS_B, 10.5)
-    text(d, (x0 + x1) / 2 - tw(d, lab, lf) / 2, y1 - 13, lab, lf,
-         fill=(70, 50, 26))
-
-
-def scene_f1(img, d, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (250, 196, 130), (240, 140, 84))
-    track_y = y1 - 9
-    rect(d, (x0, track_y, x1, y1), fill=(52, 50, 58))
-    for i in range(9):
-        rx = x0 + 8 + i * ((x1 - x0) / 9)
-        rect(d, (rx, track_y + 3, rx + 16, track_y + 5),
-             fill=(235, 235, 235))
-    # grandstand dots
-    rng = random.Random(23)
-    for _ in range(46):
-        gx = rng.uniform(x0 + 4, x1 - 4)
-        gy = rng.uniform(y0 + 3, y0 + 11)
-        ell(d, (gx, gy, gx + 2, gy + 2), fill=(120, 70, 60))
-    # car, side profile
-    cx, cy = x0 + (x1 - x0) * 0.16, track_y - 15
-    L = (x1 - x0) * 0.68
-    body = (176, 42, 30)
-    poly(d, [(cx, cy + 11), (cx + L * 0.10, cy + 4), (cx + L * 0.34, cy + 3),
-             (cx + L * 0.52, cy - 4), (cx + L * 0.66, cy + 3),
-             (cx + L * 0.97, cy + 6), (cx + L, cy + 11)], fill=body)
-    poly(d, [(cx + L * 0.40, cy + 3), (cx + L * 0.52, cy - 5),
-             (cx + L * 0.60, cy + 3)], fill=(30, 30, 36))  # airbox/halo
-    rect(d, (cx - 4, cy + 8, cx + 8, cy + 12), fill=(30, 30, 36))
-    rect(d, (cx + L - 6, cy - 8, cx + L + 4, cy + 4), fill=(30, 30, 36))
-    for wx in (cx + L * 0.14, cx + L * 0.84):
-        ell(d, (wx - 8.5, cy + 5, wx + 8.5, cy + 22), fill=(16, 16, 20))
-        ell(d, (wx - 3.8, cy + 10, wx + 3.8, cy + 17), fill=(210, 210, 210))
-
-
-def scene_chess(img, d, box):
-    x0, y0, x1, y1 = box
-    rect(d, box, fill=(240, 230, 205))
-    s = min(x1 - x0, y1 - y0) / 6
-    ox, oy = x0 + ((x1 - x0) - 6 * s) / 2, y0 + ((y1 - y0) - 6 * s) / 2
-    for r in range(6):
-        for c in range(6):
-            if (r + c) % 2:
-                rect(d, (ox + c * s, oy + r * s, ox + (c + 1) * s,
-                         oy + (r + 1) * s), fill=(150, 104, 62))
-    pieces = {(0, 2): "♟", (1, 4): "♟", (2, 1): "♞", (3, 3): "♜",
-              (4, 2): "♙", (5, 4): "♔", (5, 0): "♕", (2, 5): "♟"}
-    f = F(SANS, s * 0.92)
-    for (r, c), g in pieces.items():
-        dark = g in "♟♞♜"
-        px = (ox + c * s + s / 2) * S
-        py = (oy + r * s + s / 2) * S
-        if not dark:  # dark halo so white pieces read on light squares
-            d.text((px + 1.4, py + 1.4), g, font=f, fill=(60, 48, 34),
-                   anchor="mm")
-        d.text((px, py), g, font=f,
-               fill=(30, 24, 18) if dark else (252, 248, 240),
-               anchor="mm")
-
-
-def scene_derby(img, d, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (24, 34, 66), (40, 60, 110))
-    for fx in (x0 + 8, x1 - 8):
-        ell(d, (fx - 5, y0 + 3, fx + 5, y0 + 13), fill=(255, 246, 200))
-        line(d, [(fx, y0 + 13), (fx, y0 + 26)], fill=(200, 200, 210),
-             width=1.6)
-    d.arc([v * S for v in (x0 - 6, y0 + 12, x1 + 6, y1 + 26)], 180, 360,
-          fill=(210, 214, 224), width=int(3 * S))
-    rng = random.Random(31)  # crowd dots under the stand arc
-    for _ in range(38):
-        gx = rng.uniform(x0 + 6, x1 - 6)
-        gy = rng.uniform(y0 + 16, y1 - 24)
-        ell(d, (gx, gy, gx + 2, gy + 2), fill=(200, 205, 225))
-    rect(d, (x0 + 5, y1 - 20, x1 - 5, y1 - 4), fill=(44, 128, 62))
-    ell(d, ((x0 + x1) / 2 - 7, y1 - 17, (x0 + x1) / 2 + 7, y1 - 7),
-        outline=(240, 240, 240), width=1.2)
-    bx, by = (x0 + x1) / 2, y1 - 12
-    ell(d, (bx - 4.4, by - 4.4, bx + 4.4, by + 4.4), fill=(248, 248, 248),
-        outline=(30, 30, 30), width=0.8)
-    poly(d, [(bx - 1.8, by - 1.8), (bx + 1.8, by - 1.8), (bx + 2.6, by + 0.8),
-             (bx, by + 2.2), (bx - 2.6, by + 0.8)], fill=(30, 30, 30))
-
-
-def scene_dam(img, d, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (196, 216, 234), (150, 178, 205))
-    wy = y0 + (y1 - y0) * 0.52
-    rect(d, (x0, wy, x1, y1), fill=(70, 118, 168))
-    poly(d, [(x0 + 4, wy + 4), (x1 - 4, wy + 4), (x1 - 10, y1 - 4),
-             (x0 + 10, y1 - 4)], fill=(120, 118, 112))
-    rect(d, (x0 + 4, wy, x1 - 4, wy + 4), fill=(70, 68, 64))
-    fx, fy = (x0 + x1) / 2 + 8, wy - 2
-    for r, c in ((9, (255, 140, 40)), (5.5, (255, 200, 90)),
-                 (2.6, (255, 244, 200))):
-        ell(d, (fx - r, fy - r, fx + r, fy + r), fill=c)
-    line(d, [(fx, wy + 2), (fx - 3, wy + 10), (fx + 2, wy + 17),
-             (fx - 2, y1 - 6)], fill=(40, 38, 34), width=1.6)
+    bands = [(16, 22, 48), (24, 30, 62), (34, 38, 74), (46, 44, 82)]
+    bh = h / len(bands)
+    for i, c in enumerate(bands):
+        d.rectangle([x, y + i * bh, x + w, y + (i + 1) * bh + 1], fill=c)
+    for _ in range(50):
+        sx = x + rng.randrange(4, int(w) - 4)
+        sy = y + rng.randrange(2, max(3, int(h * 0.4)))
+        d.point((sx, sy), fill=(220, 225, 240))
+    bx = x + 6
+    base = y + h - 15
+    while bx < x + w - 14:
+        bw = rng.choice([16, 22, 28, 34])
+        bhgt = rng.choice([16, 22, 28, 34])
+        bhgt = min(bhgt, h - 18)
+        d.rectangle([bx, base - bhgt, bx + bw, base], fill=(10, 12, 26))
+        for wy in range(int(base - bhgt + 3), int(base - 3), 6):
+            for wx in range(int(bx + 3), int(bx + bw - 3), 6):
+                if rng.random() < 0.45:
+                    d.rectangle([wx, wy, wx + 3, wy + 3], fill=(240, 200, 90))
+        bx += bw + rng.choice([3, 5, 8])
+    fx, fy = x + w * 0.68, y + h * 0.40
+    for r, c in [(20, (255, 140, 40)), (14, (255, 180, 60)),
+                 (8, (255, 220, 120)), (4, (255, 250, 220))]:
+        d.ellipse([fx - r, fy - r, fx + r, fy + r], fill=c)
+    for ang in range(0, 360, 30):
+        r1, r2 = 20, 31
+        d.line([fx + r1 * math.cos(math.radians(ang)),
+                fy + r1 * math.sin(math.radians(ang)),
+                fx + r2 * math.cos(math.radians(ang)),
+                fy + r2 * math.sin(math.radians(ang))],
+               fill=(255, 170, 70), width=2)
     for i in range(4):
-        sx = fx - 10 + i * 6
-        line(d, [(sx, wy + 6), (sx - 2, wy - 6 - i)], fill=(225, 240, 250),
-             width=1.4)
-    bx = x0 + 9
-    rect(d, (bx, wy - 7, bx + 15, wy - 3), fill=(230, 230, 230))
-    for i in range(3):
-        rect(d, (bx + 1 + i * 5, wy - 7, bx + 3.4 + i * 5, wy - 3),
-             fill=(200, 40, 30))
+        sx = fx + 12 + i * 11
+        sy = fy - 10 - i * 4
+        d.ellipse([sx - 8, sy - 5, sx + 8, sy + 5], fill=(70, 70, 86))
+    d.rectangle([x, y + h - 15, x + w, y + h], fill=(8, 10, 22))
+    d.text((x + 8, y + h - 13), "GAZA CITY · ~05:00 LOCAL",
+           font=F(SANS_B, 11), fill=(255, 255, 255))
 
 
-def scene_tunnel(img, d, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (90, 96, 110), (60, 62, 72))
-    rect(d, (x0, y0 + 8, x1, y1), fill=(96, 92, 88))
-    cx, base = (x0 + x1) / 2, y1 - 4
-    d.pieslice([v * S for v in (cx - 20, base - 34, cx + 20, base + 6)],
-               180, 360, fill=(12, 12, 16))
-    rect(d, (cx - 20, base - 14, cx + 20, base), fill=(12, 12, 16))
-    for fw, fh, c in ((20, 16, (232, 84, 20)), (13, 20, (250, 150, 40)),
-                      (7, 14, (255, 220, 130))):
-        poly(d, [(cx - fw / 2, base - 2), (cx, base - fh),
-                 (cx + fw / 2, base - 2)], fill=c)
-    for i in range(5):
-        sx = cx + 6 + i * 5
-        sy = max(y0 + 6, base - 26 - i * 4)
-        r = 5 + i * 1.3
-        ell(d, (sx - r, sy - r * 0.6, sx + r, sy + r * 0.6),
-            fill=(58, 56, 62))
-    rect(d, (cx - 9, base - 6, cx + 9, base - 1), fill=(20, 20, 26))
-    rect(d, (cx - 6, base - 9, cx + 5, base - 6), fill=(20, 20, 26))
+def scene_f1(d, x, y, w, h):
+    """Dusk track with a stylised F1 car."""
+    bands = [(88, 60, 110), (150, 80, 95), (205, 115, 80), (235, 160, 90)]
+    bh = (h - 15) / len(bands)
+    for i, c in enumerate(bands):
+        d.rectangle([x, y + i * bh, x + w, y + (i + 1) * bh + 1], fill=c)
+    sx, sy = x + w * 0.82, y + (h - 15) * 0.60
+    d.ellipse([sx - 12, sy - 12, sx + 12, sy + 12], fill=(255, 210, 110))
+    for px in (x + 24, x + w - 36):
+        d.line([px, y + 6, px, y + h - 26], fill=(30, 28, 40), width=3)
+        d.rectangle([px - 7, y + 3, px + 7, y + 8], fill=(255, 240, 180))
+    ty = y + h - 29
+    d.rectangle([x, ty, x + w, y + h - 15], fill=(38, 38, 46))
+    for i in range(0, int(w), 24):
+        d.rectangle([x + i, ty + 6, x + i + 12, ty + 8], fill=(235, 235, 235))
+    # car: large silhouette with red livery stripe
+    cw = w * 0.58
+    cx, cy = x + w * 0.16, ty - 8
+    car = (18, 18, 26)
+    d.polygon([(cx, cy), (cx + cw * 0.22, cy - 9), (cx + cw * 0.50, cy - 10),
+               (cx + cw * 0.74, cy - 4), (cx + cw, cy), (cx + cw, cy + 6),
+               (cx, cy + 6)], fill=car)
+    d.rectangle([cx + cw * 0.06, cy - 2, cx + cw * 0.94, cy + 1],
+                fill=(200, 40, 35))
+    d.rectangle([cx + cw * 0.38, cy - 19, cx + cw * 0.54, cy - 9], fill=car)
+    d.rectangle([cx - 9, cy - 15, cx + 2, cy + 5], fill=car)
+    d.rectangle([cx + cw - 4, cy + 1, cx + cw + 12, cy + 6], fill=car)
+    for wx in (cx + cw * 0.14, cx + cw * 0.80):
+        d.ellipse([wx - 10, cy - 5, wx + 10, cy + 13], fill=(8, 8, 10))
+        d.ellipse([wx - 3, cy + 1, wx + 3, cy + 7], fill=(170, 170, 180))
+    d.rectangle([x, y + h - 15, x + w, y + h], fill=(8, 10, 22))
+    d.text((x + 8, y + h - 13), "YAS MARINA · 13:00 UTC",
+           font=F(SANS_B, 11), fill=(255, 255, 255))
 
 
-def scene_mine(img, d, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (244, 214, 164), (228, 178, 118))
-    tones = ((196, 140, 84), (176, 118, 66), (156, 98, 54), (136, 80, 44))
-    for i, t in enumerate(tones):
-        inset = i * 6
-        rect(d, (x0 + 4 + inset, y1 - 12 - i * 9, x1 - 4 - inset,
-                 y1 - 3 - i * 9), fill=t)
-    tx, ty = x0 + 10, y1 - 46
-    rect(d, (tx, ty, tx + 16, ty + 7), fill=(52, 48, 44))
-    rect(d, (tx + 12, ty - 4, tx + 17, ty), fill=(52, 48, 44))
-    for wx in (tx + 4, tx + 13):
-        ell(d, (wx - 2.6, ty + 6, wx + 2.6, ty + 11), fill=(20, 18, 16))
-    for i in range(3):
-        sx = x1 - 14 - i * 4
-        sy = y0 + 8 + i * 3
-        ell(d, (sx - 4, sy - 2.4, sx + 4, sy + 2.4), fill=(110, 96, 82))
-
-
-def scene_stars13(img, d, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (16, 22, 48), (30, 38, 72))
-    for i in range(3):
-        rect(d, (x0, y1 - 12 + i * 4, x1, y1 - 10 + i * 4),
-             fill=(150, 44, 44) if i % 2 == 0 else (220, 220, 220))
-    pts = []
-    for r, n in enumerate((5, 4, 4)):
-        for i in range(n):
-            pts.append((x0 + 10 + i * ((x1 - x0 - 20) / max(1, n - 1)),
-                        y0 + 10 + r * 13))
-    for cx, cy in pts:
-        star = []
-        for k in range(10):
-            rad = math.radians(-90 + k * 36)
-            rr = 5.2 if k % 2 == 0 else 2.2
-            star.append((cx + rr * math.cos(rad), cy + rr * math.sin(rad)))
-        poly(d, star, fill=(252, 214, 110))
-
-
-def scene_doha(img, d, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (70, 60, 110), (238, 150, 90))
-    base = y1 - 6
-    rect(d, (x0, base, x1, y1), fill=(40, 44, 72))
-    rng = random.Random(97)
-    towers = ((6, 22), (14, 34), (24, 26), (34, 44), (46, 30), (56, 38))
-    for off, th in towers:
-        tx = x0 + off
-        rect(d, (tx, base - th, tx + 7, base), fill=(26, 28, 52))
-        for wy in range(int(base - th) + 3, int(base) - 2, 5):
-            if rng.random() < 0.6:
-                rect(d, (tx + 2, wy, tx + 4.4, wy + 2.4),
-                     fill=(255, 210, 120))
-    fx = x0 + 37.5
-    ell(d, (fx - 2.6, base - 50, fx + 2.6, base - 44), fill=(255, 190, 80))
-
-
-def scene_gaia(img, d, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (6, 8, 24), (14, 18, 44))
-    rng = random.Random(2026)
-    for _ in range(240):
-        t = rng.random()
-        bx = x0 + t * (x1 - x0)
-        by = y1 - 6 - t * (y1 - y0 - 12) + rng.gauss(0, 5)
-        by = min(max(by, y0 + 2), y1 - 2)
-        r = rng.choice((0.7, 0.9, 1.2))
-        ell(d, (bx - r, by - r, bx + r, by + r),
-            fill=rng.choice(((230, 236, 255), (200, 214, 255),
-                             (255, 240, 210))))
-    for _ in range(40):
-        bx, by = rng.uniform(x0, x1), rng.uniform(y0, y1)
-        ell(d, (bx - 0.8, by - 0.8, bx + 0.8, by + 0.8),
-            fill=(190, 200, 230))
-    sx, sy = x0 + 12, y0 + 10
-    rect(d, (sx - 2, sy - 2, sx + 2, sy + 2), fill=(230, 230, 230))
-    rect(d, (sx - 8, sy - 1.2, sx - 3, sy + 1.2), fill=(90, 130, 200))
-    rect(d, (sx + 3, sy - 1.2, sx + 8, sy + 1.2), fill=(90, 130, 200))
-
-
-# ------------------------------------------------------------------- map
-LAND = [
+CONTINENTS = [
     [(-168, 66), (-140, 70), (-125, 71), (-110, 68), (-95, 69), (-85, 66),
-     (-80, 62), (-78, 58), (-65, 50), (-60, 46), (-70, 44), (-74, 40),
-     (-76, 35), (-80, 32), (-81, 26), (-84, 30), (-89, 29), (-94, 29),
-     (-97, 26), (-97, 22), (-94, 18), (-90, 21), (-87, 21), (-88, 16),
-     (-83, 9), (-79, 9), (-77, 7), (-83, 15), (-90, 14), (-95, 16),
-     (-102, 18), (-105, 20), (-110, 24), (-114, 29), (-117, 33),
-     (-122, 37), (-124, 42), (-124, 47), (-130, 54), (-135, 58),
-     (-150, 60), (-158, 58), (-165, 60)],
-    [(-45, 60), (-30, 68), (-22, 70), (-20, 76), (-30, 82), (-50, 80),
-     (-55, 72), (-53, 65)],
-    [(-77, 7), (-72, 12), (-64, 10), (-52, 5), (-50, 0), (-44, -3),
-     (-35, -8), (-39, -13), (-40, -20), (-48, -26), (-52, -33),
-     (-58, -38), (-65, -41), (-67, -46), (-68, -50), (-68, -55),
-     (-71, -54), (-73, -46), (-73, -37), (-71, -30), (-70, -20),
-     (-70, -15), (-75, -10), (-79, -5), (-80, 1), (-77, 4)],
-    [(-17, 15), (-16, 21), (-13, 27), (-9, 31), (-6, 35), (3, 37),
-     (10, 37), (12, 34), (22, 33), (30, 31), (34, 27), (36, 22),
-     (38, 18), (40, 15), (43, 12), (48, 11), (51, 10), (48, 5),
-     (42, -2), (40, -8), (38, -15), (36, -20), (33, -26), (28, -33),
-     (20, -35), (17, -32), (14, -25), (13, -18), (12, -12), (13, -6),
-     (9, -1), (6, 4), (3, 6), (-2, 5), (-8, 5), (-13, 8), (-17, 12)],
-    [(44, -16), (49, -14), (50, -18), (47, -24), (45, -25), (44, -20)],
-    [(-9, 37), (-9, 43), (-1, 44), (0, 46), (-4, 48), (0, 50), (3, 52),
-     (7, 54), (8, 57), (12, 55), (18, 56), (21, 57), (24, 59), (28, 60),
-     (30, 62), (28, 67), (24, 71), (30, 70), (40, 68), (50, 69), (60, 69),
-     (70, 72), (80, 73), (90, 75), (100, 77), (110, 74), (120, 73),
-     (130, 72), (140, 72), (150, 70), (160, 69), (170, 67), (178, 66),
-     (170, 62), (162, 60), (157, 52), (150, 59), (142, 54), (141, 46),
-     (135, 44), (130, 42), (127, 40), (122, 38), (120, 34), (122, 30),
-     (118, 25), (110, 20), (108, 15), (105, 9), (103, 5), (100, 7),
-     (98, 12), (95, 16), (92, 20), (88, 22), (85, 19), (80, 15), (77, 8),
-     (72, 20), (68, 23), (66, 25), (61, 25), (57, 27), (59, 22),
-     (55, 17), (52, 15), (45, 12), (43, 12), (42, 15), (40, 20), (38, 24),
-     (36, 28), (34, 28), (36, 36), (30, 36), (27, 37), (22, 37), (19, 40),
-     (15, 38), (12, 44), (8, 44), (3, 43), (0, 39), (-2, 37), (-6, 36)],
-    [(-5, 50), (-3, 53), (-5, 55), (-3, 58), (-1, 57), (0, 53), (1, 51)],
-    [(130, 31), (133, 34), (137, 35), (140, 36), (141, 40), (142, 44),
-     (140, 42), (139, 38), (136, 35), (132, 33)],
-    [(95, 5), (100, 0), (104, -3), (106, -6), (102, -4), (97, 2)],
-    [(109, 1), (113, 4), (117, 6), (119, 2), (117, -2), (112, -3)],
-    [(106, -6), (110, -7), (114, -8), (114, -9), (107, -8)],
-    [(119, 0), (121, 1), (120, -2), (119, -1)],
-    [(131, -1), (136, -2), (141, -3), (146, -6), (150, -9), (147, -9),
-     (142, -8), (136, -4), (132, -3)],
-    [(114, -22), (113, -26), (115, -33), (118, -35), (124, -33),
-     (129, -32), (132, -32), (135, -35), (138, -35), (140, -38),
-     (145, -38), (150, -37), (153, -32), (153, -27), (151, -24),
-     (149, -20), (146, -19), (143, -15), (142, -11), (142, -14),
-     (141, -17), (136, -15), (136, -12), (132, -11), (130, -12),
-     (126, -14), (122, -17), (118, -20), (114, -22)],
-    [(167, -45), (171, -42), (174, -39), (177, -37), (175, -40),
-     (172, -43), (168, -46)],
+     (-80, 62), (-78, 58), (-65, 50), (-60, 46), (-70, 42), (-74, 40),
+     (-76, 35), (-80, 32), (-81, 26), (-84, 30), (-89, 30), (-94, 29),
+     (-97, 26), (-97, 22), (-94, 17), (-87, 13), (-83, 9), (-79, 9),
+     (-83, 15), (-90, 14), (-95, 16), (-105, 20), (-110, 24), (-114, 29),
+     (-117, 33), (-122, 37), (-124, 46), (-130, 54), (-145, 60), (-160, 58)],
+    [(-79, 9), (-72, 12), (-64, 10), (-52, 5), (-50, 0), (-44, -3),
+     (-35, -8), (-39, -13), (-40, -20), (-48, -26), (-52, -33), (-58, -38),
+     (-62, -41), (-65, -45), (-68, -50), (-68, -54), (-71, -54), (-73, -46),
+     (-73, -37), (-70, -30), (-70, -20), (-75, -15), (-79, -8), (-81, -4),
+     (-80, 1), (-77, 4)],
+    [(-6, 35), (10, 37), (11, 34), (20, 32), (30, 31), (32, 31), (34, 28),
+     (38, 22), (40, 15), (43, 12), (48, 11), (51, 12), (48, 5), (41, -2),
+     (40, -10), (36, -20), (33, -26), (27, -33), (20, -35), (17, -32),
+     (14, -22), (12, -15), (13, -5), (9, 0), (9, 4), (-7, 4), (-13, 8),
+     (-17, 15), (-16, 20), (-10, 29)],
+    [(-9, 43), (-2, 44), (0, 46), (-4, 48), (0, 49), (5, 50), (8, 54),
+     (8, 57), (18, 56), (21, 55), (24, 58), (28, 60), (30, 62), (28, 66),
+     (25, 71), (18, 69), (12, 65), (5, 61), (5, 58), (0, 52), (-2, 50),
+     (-5, 48), (-2, 44)],
+    [(-5, 50), (-3, 53), (-5, 56), (-3, 58), (0, 53), (1, 51)],
+    [(30, 62), (45, 68), (70, 72), (100, 77), (130, 72), (160, 70), (178, 66),
+     (170, 60), (158, 52), (142, 50), (140, 40), (129, 33), (122, 30),
+     (120, 25), (110, 20), (108, 12), (103, 6), (100, 8), (98, 14),
+     (92, 16), (88, 22), (80, 15), (77, 8), (72, 20), (66, 25), (57, 26),
+     (50, 29), (48, 30), (44, 29), (35, 28), (36, 36), (30, 36), (27, 37),
+     (30, 41), (28, 45), (30, 50)],
+    [(113, -22), (114, -28), (115, -34), (118, -35), (124, -33), (130, -32),
+     (135, -35), (138, -35), (140, -38), (145, -38), (150, -37), (153, -30),
+     (153, -25), (150, -22), (146, -19), (142, -11), (142, -14), (136, -15),
+     (135, -12), (132, -11), (126, -14), (122, -17), (118, -20)],
+]
+
+# (num, name, lon, lat, badge_dx, badge_dy)
+POINTS = [
+    (1, "Gaza", 34.3, 31.5, -24, 4),
+    (2, "Jerusalem", 35.2, 31.8, 18, -14),
+    (3, "Hormuz", 56.5, 26.5, 26, -12),
+    (4, "Banjul", -16.6, 13.45, 0, 0),
+    (5, "Abu Dhabi", 54.4, 24.45, 20, 16),
+    (6, "Geneva", 6.14, 46.2, -16, 10),
+    (7, "London", -0.13, 51.5, -8, -14),
+    (8, "Kaniv", 31.45, 49.75, 16, -8),
+    (9, "Fujian", 118.0, 25.5, 0, 0),
+    (10, "Reko Diq", 62.0, 29.1, 2, -16),
+    (11, "Fort Hood", -97.7, 31.1, 0, 0),
+    (12, "Doha", 51.5, 25.3, -24, 14),
 ]
 
 
-def in_land(lon, lat):
-    for poly_pts in LAND:
-        inside = False
-        n = len(poly_pts)
-        for i in range(n):
-            x1, y1 = poly_pts[i]
-            x2, y2 = poly_pts[(i + 1) % n]
-            if (y1 > lat) != (y2 > lat):
-                xin = x1 + (lat - y1) * (x2 - x1) / (y2 - y1)
-                if lon < xin:
-                    inside = not inside
-        if inside:
-            return True
-    return False
-
-
-MARKERS = [  # (label, lon, lat, badge dx, badge dy)
-    ("Gaza", 34.3, 31.5, -30, -16),
-    ("Jerusalem", 35.4, 32.3, 14, -24),
-    ("Hormuz", 56.4, 26.2, 22, -8),
-    ("Doha", 51.5, 25.3, -6, 18),
-    ("Abu Dhabi", 54.4, 24.4, 24, 14),
-    ("Reko Diq", 62.0, 29.1, 18, -20),
-    ("Banjul", -16.6, 13.5, -20, -6),
-    ("Geneva", 6.1, 46.2, -22, -12),
-    ("London", -0.1, 51.5, -24, 4),
-    ("Kaniv", 31.5, 49.8, 16, -14),
-    ("Fujian", 118.0, 26.0, 12, -10),
-    ("Fort Hood", -97.8, 31.1, -18, -8),
-]
-
-
-def draw_map(img, d, box):
-    x0, y0, x1, y1 = box
-    rect(d, box, fill=(236, 240, 245), outline=LINE, width=1)
-    mw, mh = x1 - x0, y1 - y0
+def draw_map(d, x, y, w, h):
+    d.rectangle([x, y, x + w, y + h], fill=OCEAN, outline=RULE, width=1)
 
     def proj(lon, lat):
-        return (x0 + (lon + 180) / 360 * mw,
-                y0 + (78 - lat) / 140 * mh)
+        # Cropped window (lon -140..160, lat -50..78) trims empty Pacific
+        # so the continents read larger in the wide map strip.
+        return (x + (lon + 140) / 300 * w, y + (78 - lat) / 128 * h)
 
-    step = 4.2
-    gy = y0 + 3
-    while gy < y1 - 2:
-        gx = x0 + 3
-        while gx < x1 - 2:
-            lon = (gx - x0) / mw * 360 - 180
-            lat = 78 - (gy - y0) / mh * 140
-            if in_land(lon, lat):
-                ell(d, (gx - 1.35, gy - 1.35, gx + 1.35, gy + 1.35),
-                    fill=(105, 130, 165))
-            gx += step
-        gy += step
-    for i, (label, lon, lat, dx, dy) in enumerate(MARKERS, 1):
+    for poly in CONTINENTS:
+        pts = [proj(lon, lat) for lon, lat in poly]
+        d.polygon(pts, fill=LAND, outline=LAND_EDGE)
+    fnum = F(SANS_B, 11)
+    for num, _name, lon, lat, dx, dy in POINTS:
         px, py = proj(lon, lat)
-        bx = min(max(px + dx, x0 + 8), x1 - 8)
-        by = min(max(py + dy, y0 + 8), y1 - 8)
-        line(d, [(px, py), (bx, by)], fill=(150, 60, 50), width=0.9)
-        ell(d, (px - 1.8, py - 1.8, px + 1.8, py + 1.8), fill=RED)
-        ell(d, (bx - 7, by - 7, bx + 7, by + 7), fill=RED,
-            outline=(255, 255, 255), width=1.1)
-        d.text((bx * S, by * S), str(i),
-               font=F(SANS_B, 9.5 if i < 10 else 7.5),
-               fill=(255, 255, 255), anchor="mm")
+        bx, by = px + dx, py + dy
+        if dx or dy:
+            d.line([px, py, bx, by], fill=RED, width=1)
+            d.ellipse([px - 2, py - 2, px + 2, py + 2], fill=RED)
+        r = 10
+        d.ellipse([bx - r, by - r, bx + r, by + r], fill=RED,
+                  outline=(255, 255, 255), width=1)
+        s = str(num)
+        sw = tw(d, s, fnum)
+        d.text((bx - sw / 2, by - 7), s, font=fnum, fill=(255, 255, 255))
 
 
-# ---------------------------------------------------------------- layout
-def kicker(d, x, y, s, color=RED):
-    rect(d, (x, y + 2, x + 9, y + 11), fill=color)
-    text(d, x + 14, y, s, F(SANS_B, 14.5), fill=color)
+# ---------------------------------------------------------------- icons
+def icon_bars(d, x, y, w, h):
+    # Four vote-share bars (49.9 / 27.9 / 10.5 / 9.9); values are stated
+    # in the card subline, so the mini-chart stays label-free and clean.
+    vals = [49.9, 27.9, 10.5, 9.9]
+    cols = [NAVY, RED, GOLD, TEAL]
+    bw = w / 4
+    for i, (v, c) in enumerate(zip(vals, cols)):
+        bh = h * v / 55
+        d.rectangle([x + i * bw + 1, y + h - bh, x + (i + 1) * bw - 1,
+                     y + h], fill=c)
+    d.line([x, y + h, x + w, y + h], fill=INK, width=1)
 
 
-def main():
-    img = Image.new("RGB", (W * S, H * S), CREAM)
+def icon_clock(d, x, y, w, h):
+    cx, cy, r = x + w / 2, y + h / 2, min(w, h) / 2 - 1
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=NAVY, width=2)
+    d.line([cx, cy, cx, cy - r + 3], fill=NAVY, width=2)
+    d.line([cx, cy, cx + r - 4, cy + 2], fill=RED, width=2)
+
+
+def icon_tanker(d, x, y, w, h):
+    d.rectangle([x, y + h - 6, x + w, y + h], fill=(90, 140, 170))
+    d.polygon([(x + 2, y + h - 8), (x + w - 2, y + h - 8),
+               (x + w - 8, y + h - 2), (x + 8, y + h - 2)], fill=(40, 40, 48))
+    d.rectangle([x + 6, y + h - 13, x + w - 10, y + h - 8], fill=(120, 60, 40))
+    for fx in (x + 12, x + w / 2, x + w - 14):
+        d.polygon([(fx - 4, y + h - 12), (fx, y + 2), (fx + 4, y + h - 12)],
+                  fill=(255, 140, 40))
+        d.polygon([(fx - 2, y + h - 12), (fx, y + 7), (fx + 2, y + h - 12)],
+                  fill=(255, 210, 90))
+
+
+def icon_chess(d, x, y, w, h):
+    s = min(w, h) / 4
+    ox = x + (w - 4 * s) / 2
+    oy = y + (h - 4 * s) / 2
+    for r in range(4):
+        for c in range(4):
+            col = (240, 230, 205) if (r + c) % 2 == 0 else (110, 80, 55)
+            d.rectangle([ox + c * s, oy + r * s, ox + (c + 1) * s,
+                         oy + (r + 1) * s], fill=col)
+    d.rectangle([ox, oy, ox + 4 * s, oy + 4 * s], outline=INK, width=1)
+    d.ellipse([ox + s * 1.2, oy + s * 0.3, ox + s * 2.8, oy + s * 1.9],
+              fill=INK)
+
+
+def icon_ball(d, x, y, w, h):
+    cx, cy, r = x + w / 2, y + h / 2, min(w, h) / 2 - 1
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(255, 255, 255),
+              outline=INK, width=1)
+    d.polygon([(cx, cy - 5), (cx + 5, cy - 1), (cx + 3, cy + 5),
+               (cx - 3, cy + 5), (cx - 5, cy - 1)], fill=INK)
+    d.line([cx, cy - 5, cx, cy - r + 1], fill=INK, width=1)
+    d.line([cx + 5, cy - 1, cx + r - 1, cy - 3], fill=INK, width=1)
+    d.line([cx - 5, cy - 1, cx - r + 1, cy - 3], fill=INK, width=1)
+
+
+def icon_dam(d, x, y, w, h):
+    d.rectangle([x, y + h - 8, x + w, y + h], fill=(90, 140, 170))
+    d.polygon([(x + 4, y + h - 6), (x + 10, y + 6), (x + w - 10, y + 6),
+               (x + w - 4, y + h - 6)], fill=(120, 118, 110))
+    d.rectangle([x + 8, y + 3, x + w - 8, y + 7], fill=(80, 78, 72))
+    d.line([x + w * 0.4, y + 8, x + w * 0.55, y + h - 10], fill=RED, width=2)
+
+
+def icon_tunnel(d, x, y, w, h):
+    d.rectangle([x, y + h - 4, x + w, y + h], fill=(70, 68, 64))
+    d.pieslice([x + 2, y + 2, x + w - 2, y + h + 14], 180, 360,
+               fill=(40, 38, 36))
+    d.polygon([(x + w / 2 - 4, y + h - 6), (x + w / 2, y + 8),
+               (x + w / 2 + 4, y + h - 6)], fill=(255, 140, 40))
+    d.polygon([(x + w / 2 - 2, y + h - 6), (x + w / 2, y + 13),
+               (x + w / 2 + 2, y + h - 6)], fill=(255, 210, 90))
+
+
+def icon_mine(d, x, y, w, h):
+    d.polygon([(x, y + h), (x + w * 0.35, y + 6), (x + w * 0.6, y + h * 0.45),
+               (x + w * 0.8, y + 12), (x + w, y + h)], fill=(150, 120, 85))
+    d.polygon([(x + w * 0.28, y + 14), (x + w * 0.35, y + 6),
+               (x + w * 0.42, y + 14)], fill=(240, 238, 230))
+    d.rectangle([x + w * 0.44, y + h - 12, x + w * 0.56, y + h], fill=INK)
+
+
+def icon_stars(d, x, y, w, h):
+    cols, rows = 5, 3
+    n = 0
+    for r in range(rows):
+        for c in range(cols):
+            if n >= 13:
+                return
+            cx = x + (c + 0.5) * w / cols
+            cy = y + (r + 0.5) * h / rows
+            rr = 5
+            pts = []
+            for k in range(10):
+                ang = -math.pi / 2 + k * math.pi / 5
+                rad = rr if k % 2 == 0 else rr * 0.45
+                pts.append((cx + rad * math.cos(ang), cy + rad * math.sin(ang)))
+            d.polygon(pts, fill=NAVY)
+            n += 1
+
+
+ICONS = {
+    "bars": icon_bars, "clock": icon_clock, "tanker": icon_tanker,
+    "chess": icon_chess, "ball": icon_ball, "dam": icon_dam,
+    "tunnel": icon_tunnel, "mine": icon_mine, "stars": icon_stars,
+}
+
+# (kicker, headline lines, subline, icon, kicker colour)
+CARDS = [
+    ("AFRICA · GAMBIA — SUNDAY", ["BARROW NEARS", "THIRD TERM"],
+     "49.9% at 64% counted (10:00 GMT); Darboe 27.9%. Marbles into drums; declaration tonight.",
+     "bars", RED),
+    ("ISRAEL · POLITICS — SUNDAY", ["EISENKOT'S", "MIDNIGHT DEADLINE"],
+     "Must tell Herzog tonight he can replace Netanyahu, or seek 14 more days; bloc holds 47 of 120.",
+     "clock", NAVY),
+    ("HORMUZ · ENERGY — SAT NIGHT", ["HORMUZ TANKERS", "ABLAZE"],
+     "IRGC: 5 tankers exploded Sat night; UKMTO: 4 incidents off Fujairah, 3 crew evacuated.",
+     "tanker", RED),
+    ("CHESS · TITLE — PREVIEW 14:00 UTC", ["GUKESH MUST WIN", "TODAY"],
+     "Game 10 in Geneva at 14:00 UTC; Sindarov leads 5.5–3.5; champion Gukesh has White.",
+     "chess", NAVY),
+    ("FOOTBALL · ENGLAND — SUNDAY", ["DERBY SUNDAY", "IN ENGLAND"],
+     "Newcastle–Sunderland 14:00; Tottenham–Arsenal 16:30 UTC. Saturday: Chelsea 3–0 Liverpool.",
+     "ball", TEAL),
+    ("UKRAINE · WAR — SATURDAY", ["12 DEAD, KANIV", "DAM HIT"],
+     "Russia: 25 cruise missiles + 123 drones Sat; ballistic hits on Kyiv and Dnipro dam; road closed.",
+     "dam", RED),
+    ("CHINA · DISASTER — FUJIAN", ["TUNNEL FIRE", "KILLS 26"],
+     "Fujian Jikeng tunnel inferno: 58 vehicles trapped inside; five people detained.",
+     "tunnel", RED),
+    ("PAKISTAN · ATTACK — REKO DIQ", ["REKO DIQ ATTACK", "ENDS"],
+     "8 hostages killed incl. an Australian & a South African; 1,000+ people evacuated.",
+     "mine", NAVY),
+    ("USA · JUSTICE — SATURDAY", ["FORT HOOD FIRING", "SQUAD"],
+     "First US military execution since 1961; Hasan killed 13 soldiers in 2009.",
+     "stars", NAVY),
+]
+
+BRIEFS = [
+    ("GAZA CAMPS", "floods hit 12 camps, 4,000+ out"),
+    ("DOHA", "Araghchi: 'no military solution', day 2"),
+    ("GAIA", "ESA maps 2 billion stars"),
+    ("HOUTHIS", "threaten Riyadh towers + Aramco HQ"),
+    ("LEBANON", "Aoun urges calm; 80+ hurt"),
+    ("CHINA", "expels Japanese fishing boat"),
+    ("ZELENSKYY", "Trump invited Putin to G20, not Ukraine"),
+    ("CANADA", "women beat Jamaica 3–1, CONCACAF"),
+    ("AUSTRALIA", "under-16 ban hits 1.5M accounts"),
+    ("NSW", "surfer killed by shark"),
+    ("CHANNEL", "3 migrants dead in 2 days"),
+    ("ECUADOR", "floods: 1 dead, 3 missing"),
+    ("PAPUA", "62 dead, 11,111 displaced"),
+    ("SENEGAL", "president visits Bargny families"),
+    ("BILLIE HOLIDAY", "posthumous pardon granted"),
+    ("BARCELONA", "beat Celta 4–1, Raphinha twice"),
+    ("MI6", "chief urges AI hotline with China"),
+    ("EUROPA CLIPPER", "spacecraft swings by Earth"),
+]
+
+NUMBERS = [
+    ("5th", "Hamas leader"), ("5*", "tankers ablaze"), ("49.9%", "Barrow share"),
+    ("64%", "Gambia counted"), ("47", "Eisenkot seats"), ("12", "Ukraine dead"),
+    ("26", "tunnel deaths"), ("8", "hostages killed"), ("58", "F1 laps"),
+    ("5.5–3.5", "chess score"),
+]
+
+
+def build():
+    img = Image.new("RGB", (W, H), CREAM)
     d = ImageDraw.Draw(img)
-    M = 24
-    R = W - M  # right edge 1000
+    cx = W / 2
 
-    # ---- top strip + masthead
-    text(d, M, 10, "WORLD NEWS FRONT PAGE", F(SANS_B, 12.5), fill=MUTED)
-    s = "32 STORIES · AP · REUTERS · AFP · ESA · FIDE · FORMULA 1"
-    text(d, R - tw(d, s, F(SANS_B, 12.5)), 10, s, F(SANS_B, 12.5),
-         fill=MUTED)
-    f, _ = fit(d, "SUNDAY 6 DECEMBER 2026", SERIF_B, 62, 940)
-    w = tw(d, "SUNDAY 6 DECEMBER 2026", f)
-    text(d, (W - w) / 2, 26, "SUNDAY 6 DECEMBER 2026", f)
-    sub = "THE WORLD IN ONE DAY — MIDDAY EDITION"
-    f2 = F(SANS_B, 24)
-    w2 = tw(d, sub, f2) + 3.2 * len(sub)
-    text(d, (W - w2) / 2, 92, sub, f2, fill=RED, tracking=3.2)
-    dc = ("Date check: 6 December 2026 is a Sunday · Day 340 of 2026 · "
-          "25 days left · Finland Independence Day · Saint Nicholas Day")
-    f3, _ = fit(d, dc, SANS, 15, 960)
-    text(d, (W - tw(d, dc, f3)) / 2, 122, dc, f3, fill=NAVY)
-    line(d, [(M, 143), (R, 143)], fill=INK, width=2.2)
-    line(d, [(M, 147), (R, 147)], fill=INK, width=0.8)
+    # --- top strip
+    d.rectangle([0, 0, W, 21], fill=INK)
+    f = F(SANS_B, 11)
+    d.text((MARGIN, 4), "WORLD NEWS FRONT PAGE", font=f, fill=(255, 255, 255))
+    right = "32 STORIES · AP · REUTERS · AFP · ESA · FIDE · FORMULA 1"
+    d.text((W - MARGIN - tw(d, right, f), 4), right, font=f,
+           fill=(255, 255, 255))
 
-    # ---- lead (left) + Hormuz (right)
-    LX, LW = M, 596
-    RX, RW = 636, R - 636
-    kicker(d, LX, 152, "MIDDLE EAST · WAR — SUNDAY")
-    hf = F(SERIF_B, 45)
-    text(d, LX, 165, "HAMAS CHIEF KILLED", hf)
-    text(d, LX, 208, "IN GAZA", hf)
-    sf = F(SERIF, 15.5)
-    lines = wrap(d, "Israel says an overnight Gaza City strike killed "
-                    "Nafez Sbeih, Hamas's military chief — the fifth "
-                    "since 2023. Hamas has not confirmed.", sf, LW)
-    for i, ln in enumerate(lines[:2]):
-        text(d, LX, 256 + i * 18, ln, sf)
-    scene_gaza(img, d, (LX, 294, LX + LW, 370))
+    # --- masthead
+    f, _ = fit_size(d, "SUNDAY 6 DECEMBER 2026", SERIF_B, 52, CW)
+    center_text(d, cx, 23, "SUNDAY 6 DECEMBER 2026", f, INK)
+    center_text(d, cx, 77, "THE WORLD IN ONE DAY", F(SANS_B, 25), RED)
+    dc = ("Date check: Sunday · Day 340 of 2026 · 25 days left · "
+          "Finland Independence Day · Saint Nicholas Day")
+    center_text(d, cx, 104, dc, F(SANS, 13), NAVY)
+    d.line([MARGIN, 122, W - MARGIN, 122], fill=RULE, width=2)
 
-    kicker(d, RX, 152, "ENERGY · SHIPPING — SUNDAY", color=NAVY)
-    hf2, _ = fit(d, "HORMUZ TANKERS", BLACK, 38, RW)
-    text(d, RX, 165, "HORMUZ TANKERS", hf2)
-    text(d, RX, 203, "ABLAZE", hf2)
-    scene_tanker(img, d, (RX, 240, RX + RW, 300))
-    tf = F(SANS, 14.5)
-    tlines = wrap(d, "IRGC: five tankers exploded Saturday night east "
-                     "of Hormuz. UKMTO: four incidents off Fujairah, "
-                     "three crew evacuated.", tf, RW)
-    for i, ln in enumerate(tlines[:3]):
-        text(d, RX, 304 + i * 17, ln, tf)
-    nf, _ = fit(d, "Claim unverified · CENTCOM: mine-laying drone "
-                   "destroyed", SANS_B, 12.5, RW)
-    text(d, RX, 355, "Claim unverified · CENTCOM: mine-laying drone "
-                     "destroyed", nf, fill=RED)
+    # --- lead + F1 row (height 192)
+    ly = 128
+    lead_w = 636
+    f1_x = MARGIN + lead_w + 14
+    f1_w = W - MARGIN - f1_x
+    d.text((MARGIN, ly), "MIDDLE EAST · WAR — SUNDAY", font=F(SANS_B, 13),
+           fill=RED)
+    draw_lines(d, MARGIN, ly + 15, ["HAMAS CHIEF KILLED IN", "GAZA"],
+               F(SERIF_B, 40), INK, lead_w, 39)
+    sub = ("Israel says overnight Gaza City strike killed Nafez Sbeih, "
+           "Hamas military chief, the fifth since 2023; Hamas has not "
+           "confirmed; Gaza health sources report 3 dead.")
+    draw_wrap(d, MARGIN, ly + 95, sub, F(SANS, 16), INK, lead_w, 18,
+              max_lines=3)
+    scene_gaza(d, MARGIN, ly + 151, lead_w, 41)
 
-    # ---- Eisenkot strip
-    EY = 376
-    rect(d, (M, EY, R, EY + 56), fill=(253, 246, 226), outline=GOLD,
-         width=1.4)
-    rect(d, (M, EY, M + 6, EY + 56), fill=GOLD)
-    text(d, M + 16, EY + 4, "EISENKOT'S MIDNIGHT DEADLINE",
-         F(COND_B, 21))
-    et = ("Gadi Eisenkot must tell President Herzog by midnight he can "
-          "form a government: his Change bloc holds 47 of 120 seats and "
-          "needs Arab (19) and/or UTJ (7) backing, or a 14-day "
-          "extension. Confidence vote expected next week.")
-    ef = F(SANS, 13)
-    for i, ln in enumerate(wrap(d, et, ef, R - M - 32)[:2]):
-        text(d, M + 16, EY + 27 + i * 15, ln, ef)
+    # F1 panel
+    d.rectangle([f1_x, ly, f1_x + f1_w, ly + 192], fill=PAPER,
+                outline=RULE, width=1)
+    d.text((f1_x + 8, ly + 5), "SPORT · F1 FINALE — PREVIEW",
+           font=F(SANS_B, 12), fill=NAVY)
+    draw_lines(d, f1_x + 8, ly + 20, ["HADJAR ON POLE", "FOR THE FINALE"],
+               F(COND_B, 29), INK, f1_w - 16, 28)
+    fsub = ("Starts today 13:00 UTC · round 23 of 23 · 58 laps. Champion "
+            "Antonelli (427 pts) starts 2nd. P3 fight: Russell 282 · "
+            "Hamilton 275 · Norris 274. Pole 1:23.956.")
+    draw_wrap(d, f1_x + 8, ly + 78, fsub, F(COND, 15), INK, f1_w - 16, 16,
+              max_lines=4)
+    scene_f1(d, f1_x + 8, ly + 144, f1_w - 16, 42)
 
-    # ---- Gambia + F1 row
-    GY = 438
-    GW = 488
-    kicker(d, M, GY, "AFRICA · GAMBIA ELECTION — SUNDAY", color=NAVY)
-    ghf, _ = fit(d, "BARROW NEARS THIRD TERM", COND_B, 30, 372)
-    text(d, M, GY + 15, "BARROW NEARS THIRD TERM", ghf)
-    gsf, _ = fit(d, "64.15% counted · 10:00 GMT · declaration expected "
-                    "tonight", SANS_B, 13.5, 372)
-    text(d, M, GY + 51, "64.15% counted · 10:00 GMT · declaration "
-                        "expected tonight", gsf, fill=RED)
-    bars = [("Barrow (NPP)", 49.90, NAVY), ("Darboe (UDP)", 27.94, RED),
-            ("Gibba", 10.53, GOLD), ("Bensouda", 9.87, (90, 140, 90))]
-    for i, (name, pct, col) in enumerate(bars):
-        by = GY + 69 + i * 13
-        text(d, M, by, name, F(SANS, 12))
-        bx = M + 112
-        bw = 250 * pct / 55
-        rect(d, (bx, by + 1, bx + bw, by + 10.5), fill=col)
-        text(d, bx + bw + 5, by, f"{pct:.1f}%", F(SANS_B, 12))
-    scene_drum(img, d, (M + 396, GY + 40, M + GW, GY + 114))
+    # --- map row (title + 100px map)
+    my = ly + 198
+    d.text((MARGIN, my), "WHERE TODAY'S NEWS HAPPENED", font=F(SANS_B, 16),
+           fill=INK)
+    map_w = 688
+    draw_map(d, MARGIN, my + 20, map_w, 100)
+    leg_x = MARGIN + map_w + 12
+    leg_w = W - MARGIN - leg_x
+    col_w = leg_w / 2
+    fleg = F(COND, 14)
+    flegb = F(SANS_B, 11)
+    for i, (num, name, *_rest) in enumerate(POINTS):
+        col = 0 if i < 6 else 1
+        row = i % 6
+        lx = leg_x + col * col_w
+        ly2 = my + 21 + row * 16
+        d.ellipse([lx, ly2 + 1, lx + 12, ly2 + 13], fill=RED)
+        s = str(num)
+        d.text((lx + 6 - tw(d, s, flegb) / 2, ly2 + 1), s, font=flegb,
+               fill=(255, 255, 255))
+        d.text((lx + 15, ly2), name, font=fleg, fill=INK)
 
-    FX = 528
-    FW = R - FX
-    kicker(d, FX, GY, "SPORT · F1 FINALE — PREVIEW", color=NAVY)
-    fhf, _ = fit(d, "HADJAR ON POLE", BLACK, 34, FW)
-    text(d, FX, GY + 15, "HADJAR ON POLE", fhf)
-    text(d, FX, GY + 51, "Pole 1:23.956 · Yas Marina · 13:00 UTC · "
-                         "58 laps", F(SANS_B, 13.5), fill=RED)
-    scene_f1(img, d, (FX, GY + 68, FX + FW, GY + 96))
-    ftf = F(SANS, 12.5)
-    flines = wrap(d, "Champion Antonelli (427 pts) starts 2nd · P3 "
-                     "fight: Russell 282 · Hamilton 275 · Norris 274",
-                  ftf, FW)
-    for i, ln in enumerate(flines[:2]):
-        text(d, FX, GY + 99 + i * 15, ln, ftf)
+    # --- cards 3x3 (108px tall)
+    cy0 = my + 126
+    card_h = 108
+    gap = 6
+    card_w = (CW - 2 * gap) / 3
+    fkick = F(SANS_B, 10)
+    fhead = F(COND_B, 32)
+    fsubc = F(COND, 15)
+    for i, (kicker, head_lines, sub, icon, kcol) in enumerate(CARDS):
+        r, c = divmod(i, 3)
+        x = MARGIN + c * (card_w + gap)
+        y = cy0 + r * (card_h + gap)
+        d.rectangle([x, y, x + card_w, y + card_h], fill=PAPER,
+                    outline=RULE, width=1)
+        d.rectangle([x, y, x + 5, y + card_h], fill=kcol)
+        tx = x + 11
+        twd = card_w - 18
+        d.text((tx, y + 4), kicker, font=fkick, fill=kcol)
+        ICONS[icon](d, x + card_w - 54, y + 2, 46, 30)
+        draw_lines(d, tx, y + 17, head_lines, fhead, INK, twd, 27)
+        draw_wrap(d, tx, y + 73, sub, fsubc, INK, twd, 16, max_lines=2)
+        if i == 2:  # Hormuz: unverified pill beside the kicker
+            pill = "CLAIM UNVERIFIED"
+            fp = F(SANS_B, 9)
+            pw = tw(d, pill, fp) + 10
+            px = tx + tw(d, kicker, fkick) + 8
+            d.rectangle([px, y + 3, px + pw, y + 15], fill=RED)
+            d.text((px + 5, y + 4), pill, font=fp, fill=(255, 255, 255))
 
-    # ---- scene cards, 4 x 2
-    CY = 570
-    cards = [
-        (scene_chess, ["GUKESH MUST WIN", "TODAY"],
-         "Sindarov leads 5.5–3.5 · Game 10, 14:00 UTC"),
-        (scene_derby, ["DERBY SUNDAY", "IN ENGLAND"],
-         "14:00 & 16:30 UTC · Chelsea won 3–0 Sat"),
-        (scene_dam, ["KANIV DAM HIT;", "12 DEAD"],
-         "25 cruise missiles · 123 drones, Sat"),
-        (scene_tunnel, ["TUNNEL FIRE", "KILLS 26"],
-         "Fujian · 58 vehicles trapped · 5 held"),
-        (scene_mine, ["REKO DIQ", "ATTACK ENDS"],
-         "8 hostages dead · 1,000+ evacuated"),
-        (scene_stars13, ["FORT HOOD", "FIRING SQUAD"],
-         "First US execution since 1961 · Sat"),
-        (scene_doha, ["DOHA: 'NO MILITARY", "SOLUTION'"],
-         "Araghchi: ready to talk · day 2"),
-        (scene_gaia, ["GAIA MAPS", "2 BILLION STARS"],
-         "ESA · half of 11-year survey out"),
-    ]
-    cw = (R - M - 24) / 4
-    ch = 58
-    for i, (scene, head, fact) in enumerate(cards):
-        cx = M + (i % 4) * (cw + 8)
-        cy = CY + (i // 4) * (ch + 7)
-        rect(d, (cx, cy, cx + cw, cy + ch), fill=CARD, outline=LINE,
-             width=1.1)
-        scene(img, d, (cx + 3, cy + 3, cx + 61, cy + ch - 3))
-        tx = cx + 67
-        twd = cx + cw - tx - 6
-        for j, hl in enumerate(head):
-            f4, _ = fit(d, hl, COND_B, 20, twd)
-            text(d, tx, cy + 3 + j * 21, hl, f4)
-        f5, _ = fit(d, fact, SANS, 11, twd)
-        text(d, tx, cy + ch - 14, fact, f5, fill=MUTED)
+    # --- briefs 3 cols x 6
+    by = cy0 + 3 * card_h + 2 * gap + 6
+    d.text((MARGIN, by), "AROUND THE WORLD IN BRIEF", font=F(SANS_B, 16),
+           fill=INK)
+    by += 19
+    col_w = (CW - 16) / 3
+    fbb = F(COND_B, 14)
+    fbt = F(COND, 14)
+    for i, (lead, rest) in enumerate(BRIEFS):
+        col, row = divmod(i, 6)
+        x = MARGIN + col * (col_w + 8)
+        y = by + row * 15
+        d.text((x, y), lead, font=fbb, fill=INK)
+        lw = tw(d, lead, fbb)
+        d.text((x + lw + 4, y), "— " + rest, font=fbt, fill=INK)
+        total = lw + 4 + tw(d, "— " + rest, fbt)
+        if total > col_w:
+            raise ValueError(f"brief overflow: {lead} {rest} ({total}>{col_w})")
+    plus = ("PLUS: Lula minor surgery Sat · US payrolls -6,000 in Nov · "
+            "CENTCOM destroys Iranian mine-laying drone")
+    center_text(d, cx, by + 6 * 15 + 1, plus, F(COND, 13), GREY)
 
-    # ---- map + legend
-    MY = 699
-    text(d, M, MY, "WHERE TODAY'S NEWS HAPPENED", F(SANS_B, 14), fill=NAVY)
-    draw_map(img, d, (M, MY + 17, 648, MY + 76))
-    lx = 664
-    for i, (label, *_rest) in enumerate(MARKERS):
-        col, row = i // 6, i % 6
-        x = lx + col * 172
-        y = MY + 19 + row * 12
-        ell(d, (x, y, x + 12, y + 12), fill=RED)
-        d.text(((x + 6) * S, (y + 6) * S), str(i + 1),
-               font=F(SANS_B, 8.5 if i < 9 else 7), fill=(255, 255, 255),
-               anchor="mm")
-        text(d, x + 16, y - 1, label, F(SANS, 12))
+    # --- numbers panel
+    ny = by + 6 * 15 + 16
+    d.text((MARGIN, ny), "THE DAY IN NUMBERS", font=F(SANS_B, 14), fill=INK)
+    note = "*Iranian claim, unverified"
+    fn = F(COND, 12)
+    d.text((W - MARGIN - tw(d, note, fn), ny + 2), note, font=fn, fill=RED)
+    ny += 16
+    cell_w = CW / 10
+    fbig = F(COND_B, 22)
+    fsmall = F(COND, 11)
+    for i, (big, small) in enumerate(NUMBERS):
+        x = MARGIN + i * cell_w
+        d.rectangle([x, ny, x + cell_w - 3, ny + 38], fill=PAPER,
+                    outline=RULE, width=1)
+        center_text(d, x + (cell_w - 3) / 2, ny + 2, big, fbig, RED)
+        center_text(d, x + (cell_w - 3) / 2, ny + 25, small, fsmall, INK)
 
-    # ---- briefs, two columns
-    BY = 782
-    text(d, M, BY, "AROUND THE WORLD IN BRIEF", F(SANS_B, 15), fill=NAVY)
-    briefs_a = [
-        ("GAZA CAMPS", "floods hit 12 tent camps; 4,000+ displaced"),
-        ("HOUTHIS", "threaten Riyadh tower and Aramco HQ"),
-        ("LEBANON", "Aoun urges calm; 80+ soldiers hurt"),
-        ("CHINA", "coast guard expels Japanese fishing boat"),
-        ("ZELENSKYY", "Trump invited Putin to G20, not Ukraine"),
-        ("CANADA", "women win CONCACAF title, beat Jamaica 3–1"),
-        ("AUSTRALIA", "under-16 social ban hits 1.5M accounts"),
-        ("CHANNEL", "three migrants die in two days off France"),
-        ("SENEGAL", "president visits Bargny tragedy families"),
-    ]
-    briefs_b = [
-        ("PAPUA", "62 dead, 11,111 displaced in floods"),
-        ("ECUADOR", "floods, landslide: 1 dead, 3 missing"),
-        ("NSW", "surfer killed in shark attack"),
-        ("BILLIE HOLIDAY", "Trump grants posthumous pardon"),
-        ("BARCELONA", "beat Celta 4–1, Raphinha scores twice"),
-        ("MI6", "chief urges AI hotline with China"),
-        ("US PAYROLLS", "November jobs fall by 6,000"),
-        ("EUROPA CLIPPER", "spacecraft swings by Earth"),
-    ]
-    for col, briefs in enumerate((briefs_a, briefs_b)):
-        bx = M + col * 496
-        for i, (lead, rest) in enumerate(briefs):
-            y = BY + 22 + i * 17
-            size = 15
-            while size > 10 and (tw(d, lead + " — ", F(SANS_B, size)) +
-                                 tw(d, rest, F(SANS, size)) > 478):
-                size -= 0.5
-            w = text(d, bx, y, lead + " — ", F(SANS_B, size))
-            text(d, bx + w, y, rest, F(SANS, size))
+    # --- timeline strip
+    ty = ny + 44
+    d.rectangle([MARGIN, ty, W - MARGIN, ty + 22], fill=NAVY)
+    tl = ("TODAY IN UTC: 13:00 F1 Abu Dhabi start · 14:00 Chess Game 10 + "
+          "Newcastle–Sunderland · 16:30 Tottenham–Arsenal · "
+          "Tonight: Eisenkot deadline + Gambia declaration")
+    ftl, _ = fit_size(d, tl, COND_B, 14, CW - 16)
+    center_text(d, cx, ty + 4, tl, ftl, (255, 255, 255))
 
-    # ---- numbers panel
-    NY = 959
-    text(d, M, NY, "THE DAY IN NUMBERS", F(SANS_B, 14), fill=NAVY)
-    note = "32 stories · 6 continents · *Iranian claim, unverified"
-    text(d, R - tw(d, note, F(SANS, 11)), NY + 2, note, F(SANS, 11),
-         fill=MUTED)
-    nums = [("5th", "Hamas chiefs killed"), ("5", "tankers ablaze*"),
-            ("49.9%", "Barrow's share"), ("64%", "Gambia counted"),
-            ("47", "Change bloc seats"), ("12", "dead in Ukraine"),
-            ("26", "Fujian tunnel dead"), ("8", "Reko Diq hostages"),
-            ("58", "laps at Yas Marina"), ("5.5–3.5", "chess score")]
-    nw = (R - M) / 10
-    for i, (num, lab) in enumerate(nums):
-        x = M + i * nw
-        rect(d, (x + 1, NY + 17, x + nw - 2, NY + 47), fill=CARD,
-             outline=LINE, width=1)
-        f6, _ = fit(d, num, BLACK, 17, nw - 10)
-        text(d, x + (nw - tw(d, num, f6)) / 2, NY + 18, num, f6, fill=RED)
-        f7, _ = fit(d, lab, SANS, 9.5, nw - 8)
-        text(d, x + (nw - tw(d, lab, f7)) / 2, NY + 37, lab, f7,
-             fill=MUTED)
+    # --- footer
+    foot = ("AMERICAS · AFRICA · EUROPE · MIDDLE EAST · ASIA · PACIFIC · "
+            "SPORT · SCIENCE — 32 stories from Sunday 6 December 2026")
+    ff, _ = fit_size(d, foot, COND, 13, CW)
+    center_text(d, cx, ty + 26, foot, ff, GREY)
 
-    # ---- timeline strip
-    TY = 1009
-    rect(d, (M, TY, R, TY + 15), fill=NAVY)
-    tl = ("TODAY (UTC) — 13:00 F1 start · 14:00 Chess G10 + Tyne–Wear "
-          "derby · 16:30 N. London derby · TONIGHT: Eisenkot deadline, "
-          "Gambia declaration")
-    f8, _ = fit(d, tl, SANS_B, 12, R - M - 16)
-    text(d, (W - tw(d, tl, f8)) / 2, TY + 2.5, tl, f8, fill=(255, 255, 255))
-
-    out = img.resize((W, H), Image.LANCZOS)
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "entry.png")
-    out.save(path, format="PNG", optimize=False, compress_level=6)
-    print("wrote", path, os.path.getsize(path), "bytes")
+    img.save(OUT, format="PNG", optimize=True)
+    print(f"wrote {OUT} {os.path.getsize(OUT)} bytes")
 
 
 if __name__ == "__main__":
-    main()
+    build()
