@@ -271,6 +271,15 @@ def project(lat, lon, box):
     return px, py
 
 
+# Display offsets (px) that fan the crowded Europe/Gulf badges apart so
+# every number stays readable on its own; a short leader line ties each
+# shifted badge back to a small dot at its true map position.
+BADGE_OFFSETS = {
+    "★": (16, -22), "1": (16, 26), "3": (0, 24), "4": (-20, -6),
+    "7": (46, 16), "8": (2, -4), "9": (-30, 22), "10": (44, -18),
+}
+
+
 def draw_map(draw, box):
     x0, y0, x1, y1 = box
     draw.rectangle(box, fill=(233, 238, 240), outline=RULE, width=1)
@@ -285,13 +294,33 @@ def draw_map(draw, box):
                 draw.ellipse([xx - 1.6, yy - 1.6, xx + 1.6, yy + 1.6], fill=(120, 140, 150))
             xx += step
         yy += step
-    nf = font(SANS_B, 11)
+    # leader lines and true-position dots first, badges on top
+    placed = []
     for num, _name, lat, lon in POINTS:
         px, py = project(lat, lon, box)
-        r = 8 if num == "★" else 7.5
-        draw.ellipse([px - r, py - r, px + r, py + r], fill=RED, outline=(255, 250, 240), width=1)
-        label = "★" if num == "★" else num
-        draw.text((px - tw(draw, label, nf) / 2, py - 6), label, font=nf, fill=(255, 250, 240))
+        dx, dy = BADGE_OFFSETS.get(num, (0, 0))
+        r = 14
+        bx = min(max(px + dx, x0 + r + 2), x1 - r - 2)
+        by = min(max(py + dy, y0 + r + 2), y1 - r - 2)
+        placed.append((num, px, py, bx, by, r))
+        if dx or dy:
+            draw.line([px, py, bx, by], fill=RED, width=2)
+            draw.ellipse([px - 4, py - 4, px + 4, py + 4],
+                         fill=(255, 250, 240), outline=RED, width=2)
+    nf = font(SANS_B, 17)
+    for num, _px, _py, bx, by, r in placed:
+        draw.ellipse([bx - r, by - r, bx + r, by + r], fill=RED,
+                     outline=(255, 250, 240), width=2)
+        if num == "★":
+            star = []
+            for k in range(10):
+                ang = -math.pi / 2 + k * math.pi / 5
+                rad = r * 0.62 if k % 2 == 0 else r * 0.26
+                star.append((bx + rad * math.cos(ang), by + rad * math.sin(ang)))
+            draw.polygon(star, fill=(255, 250, 240))
+        else:
+            draw.text((bx - tw(draw, num, nf) / 2, by - 8), num, font=nf,
+                      fill=(255, 250, 240))
 
 
 # ------------------------------------------------------------------ icons
@@ -427,21 +456,21 @@ def render(path):
     d.text((right - tw(d, right_txt, top), y), right_txt, font=top, fill=MUTED)
     y += 18
     title = "SUNDAY 6 DECEMBER 2026"
-    tf = fit_font(d, title, SERIF_B, 54, right - M)
+    tf = fit_font(d, title, SERIF_B, 50, right - M)
     d.text(((W - tw(d, title, tf)) / 2, y), title, font=tf, fill=INK)
-    y += 54
+    y += 50
     sub = "T H E   W O R L D   I N   O N E   D A Y"
     sf = font(SANS_B, 23)
     d.text(((W - tw(d, sub, sf)) / 2, y), sub, font=sf, fill=RED)
-    y += 28
+    y += 26
     check = ("Date check: 6 December 2026 is a Sunday · Day 340 of 2026 · "
              "25 days left in the year · Finland's Independence Day · Saint Nicholas Day")
     cf = fit_font(d, check, SANS, 16, right - M, min_size=11)
     d.text(((W - tw(d, check, cf)) / 2, y), check, font=cf, fill=NAVY)
-    y += 20
+    y += 18
     d.line([M, y, right, y], fill=RULE, width=3)
     d.line([M, y + 5, right, y + 5], fill=RULE, width=1)
-    y += 12
+    y += 10
 
     # ---- lead + F1 row
     lead_w = 612
@@ -451,11 +480,11 @@ def render(path):
     yy = kicker(d, M, y, "MIDDLE EAST · WAR & DIPLOMACY — SUN")
     hf = fit_font(d, "NO MILITARY SOLUTION", SERIF_B, 42, lead_w)
     d.text((M, yy), "NO MILITARY SOLUTION", font=hf, fill=INK)
-    yy += 46
+    yy += 44
     bf = font(SANS, 18)
     yy = draw_lines(d, M, yy, wrap(d, "Iran at Doha: ready to talk, warns the Gulf could "
                                     "spiral — US seeks an exit from the war.", bf, lead_w, 2),
-                    bf, INK, 21)
+                    bf, INK, 20)
     yy += 2
     sf2 = font(SANS, 14)
     yy = draw_lines(d, M, yy, wrap(d, "Doha Forum, day 2: Foreign Minister Abbas Araghchi "
@@ -463,23 +492,23 @@ def render(path):
                                     "not trust Washington — “at any moment things can go out "
                                     "of control.” Vice-President Vance met Qatari and Emirati "
                                     "officials on Thursday to revive talks.", sf2, lead_w, 2),
-                    sf2, MUTED, 16)
-    scene_h = 48
+                    sf2, MUTED, 15)
+    scene_h = 46
     draw_doha_scene(d, (M, yy + 4, M + lead_w, yy + 4 + scene_h))
     lead_bottom = yy + 4 + scene_h
 
     yy = kicker(d, f1_x, y, "SPORT · F1 FINALE — SUN 13:00 UTC", color=NAVY)
     f1h = font(SANS_B, 27)
     yy = draw_lines(d, f1_x, yy, wrap(d, "HADJAR ON POLE FOR THE FINALE", f1h, f1_w, 2),
-                    f1h, INK, 28)
+                    f1h, INK, 27)
     bf = font(SANS, 15)
     yy = draw_lines(d, f1_x, yy + 2, wrap(d, "Abu Dhabi, round 23 of 23, 58 laps. Champion "
                                             "Kimi Antonelli (427 pts) starts 2nd. P3 fight: "
                                             "Russell 282 · Hamilton 275 · Norris 274.",
-                                          bf, f1_w, 3), bf, INK, 17)
+                                          bf, f1_w, 3), bf, INK, 16)
     sf2 = font(SANS, 13)
     yy = draw_lines(d, f1_x, yy + 1, wrap(d, "Hadjar's first pole: 1:23.956 at Yas Marina.",
-                                          sf2, f1_w, 1), sf2, MUTED, 15)
+                                          sf2, f1_w, 1), sf2, MUTED, 14)
     draw_f1_scene(d, (f1_x, yy + 4, right, yy + 4 + scene_h))
     y = max(lead_bottom, yy + 4 + scene_h) + 8
     d.line([M, y, right, y], fill=RULE, width=1)
@@ -488,29 +517,37 @@ def render(path):
     # ---- map strip
     mh = font(SANS_B, 16)
     d.text((M, y), "WHERE TODAY'S NEWS HAPPENED", font=mh, fill=NAVY)
-    y += 18
-    map_box = (M, y, M + 648, y + 78)
+    y += 16
+    map_box = (M, y, M + 648, y + 116)
     draw_map(d, map_box)
     leg_x = M + 660
     leg_w = right - leg_x
-    lf = font(SANS, 12)
+    lf = font(SANS, 13)
     col_w = leg_w / 2
     for i, (num, name, _la, _lo) in enumerate(POINTS):
         cx = leg_x + (i % 2) * col_w
-        cy = y + (i // 2) * 13.5
-        r = 7
+        cy = y + (i // 2) * 18
+        r = 9
         d.ellipse([cx, cy + 1, cx + 2 * r, cy + 1 + 2 * r], fill=RED)
-        nf = font(SANS_B, 10)
-        d.text((cx + r - tw(d, num, nf) / 2, cy + 3), num, font=nf, fill=(255, 250, 240))
-        d.text((cx + 18, cy + 2), name, font=lf, fill=INK)
-    y += 78 + 6
+        nf = font(SANS_B, 12)
+        if num == "★":
+            star = []
+            for k in range(10):
+                ang = -math.pi / 2 + k * math.pi / 5
+                rad = r * 0.62 if k % 2 == 0 else r * 0.26
+                star.append((cx + r + rad * math.cos(ang), cy + 1 + r + rad * math.sin(ang)))
+            d.polygon(star, fill=(255, 250, 240))
+        else:
+            d.text((cx + r - tw(d, num, nf) / 2, cy + 3), num, font=nf, fill=(255, 250, 240))
+        d.text((cx + 23, cy + 3), name, font=lf, fill=INK)
+    y += 116 + 6
     d.line([M, y, right, y], fill=RULE, width=1)
     y += 7
 
     # ---- 3x3 cards
     gap = 6
     card_w = (right - M - 2 * gap) / 3
-    card_h = 86
+    card_h = 76
     for idx, (region, day, head, subline, icon) in enumerate(CARDS):
         cx = M + (idx % 3) * (card_w + gap)
         cy = y + (idx // 3) * (card_h + gap)
@@ -520,8 +557,8 @@ def render(path):
         kf = font(SANS_B, 12)
         d.text((tx, cy + 4), region, font=kf, fill=RED)
         d.text((cx + card_w - 6 - tw(d, day, kf), cy + 4), day, font=kf, fill=NAVY)
-        hf2 = font(SANS_B, 22)
-        hy = draw_lines(d, tx, cy + 18, wrap(d, head, hf2, tw_, 2), hf2, INK, 23)
+        hf2 = font(SANS_B, 21)
+        hy = draw_lines(d, tx, cy + 18, wrap(d, head, hf2, tw_, 2), hf2, INK, 22)
         sf3 = font(SANS, 13)
         room = int((cy + card_h - 3 - (hy + 1)) // 13)
         draw_lines(d, tx, hy + 1, wrap(d, subline, sf3, tw_, max(1, room)), sf3, MUTED, 13)
@@ -533,7 +570,7 @@ def render(path):
     # ---- briefs
     bh = font(SANS_B, 16)
     d.text((M, y), "AROUND THE WORLD IN BRIEF", font=bh, fill=NAVY)
-    y += 17
+    y += 15
     col_w = (right - M - 2 * 12) / 3
     per_col = 6
     row_h = 22
@@ -550,7 +587,7 @@ def render(path):
     # ---- numbers panel
     nh = font(SANS_B, 16)
     d.text((M, y), "THE DAY IN NUMBERS", font=nh, fill=NAVY)
-    y += 17
+    y += 15
     cell_w = (right - M) / 10
     cell_h = 43
     for i, (num, label) in enumerate(NUMBERS):
@@ -562,25 +599,26 @@ def render(path):
         d.text((cx + (cell_w - 3 - tw(d, num, nf2)) / 2, cy + 3), num, font=nf2, fill=RED)
         lf2 = font(SANS, 11)
         lines = wrap(d, label, lf2, cell_w - 8, 2)
-        ly = cy + 25
+        ly = cy + 23
         for line in lines:
             d.text((cx + (cell_w - 3 - tw(d, line, lf2)) / 2, ly), line, font=lf2, fill=MUTED)
             ly += 11
     y += cell_h + 6
 
-    # ---- today strip + footer
+    # ---- today strip + footer, anchored to the page foot so the footer
+    # line always sits clear of the border with a safe bottom margin
     strip_h = 28
-    d.rectangle([M, y, right, y + strip_h], fill=NAVY)
+    strip_y = H - 66
+    d.rectangle([M, strip_y, right, strip_y + strip_h], fill=NAVY)
     tf2 = font(SANS_B, 15)
     strip = ("TODAY IN UTC — 13:00 F1 Abu Dhabi start · 14:00 Chess Game 10 + "
              "Newcastle–Sunderland · 16:30 Tottenham–Arsenal · Tonight: Gambia result")
     tf2 = fit_font(d, strip, SANS_B, 15, right - M - 16, min_size=10)
-    d.text(((W - tw(d, strip, tf2)) / 2, y + 6), strip, font=tf2, fill=(255, 250, 240))
-    y += strip_h + 6
+    d.text(((W - tw(d, strip, tf2)) / 2, strip_y + 6), strip, font=tf2, fill=(255, 250, 240))
     foot = ("AMERICAS · AFRICA · EUROPE · MIDDLE EAST · ASIA · PACIFIC · SPORT · CLIMATE"
             " — 29 stories from Sunday 6 December 2026")
     ff = fit_font(d, foot, SANS_B, 13, right - M, min_size=9)
-    d.text(((W - tw(d, foot, ff)) / 2, y), foot, font=ff, fill=MUTED)
+    d.text(((W - tw(d, foot, ff)) / 2, H - 32), foot, font=ff, fill=MUTED)
 
     img.save(path, format="PNG")
     return path
